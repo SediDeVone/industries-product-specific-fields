@@ -116,10 +116,18 @@ def parse_product_attributes(json_attribute_data: Optional[str]) -> List[Dict[st
         )
         # Prefer runtime info UI/data type if present
         runtime_info = attribute.get('attributeRunTimeInfo') or {}
-        attribute_type = (
-            attribute.get('type') or attribute.get('dataType') or attribute.get('attributeType') or 
-            attribute.get('uiType') or attribute.get('uidisplaytype__c') or attribute.get('valuedatatype__c') or 
-            runtime_info.get('uiDisplayType') or runtime_info.get('dataType') or ''
+        
+        # Extract data type from runtime info or fallback to other fields
+        data_type = (
+            runtime_info.get('dataType') or 
+            attribute.get('dataType') or attribute.get('valuedatatype__c') or ''
+        )
+        
+        # Extract display type from runtime info or fallback to other fields
+        display_type = (
+            runtime_info.get('uiDisplayType') or 
+            attribute.get('type') or attribute.get('attributeType') or 
+            attribute.get('uiType') or attribute.get('uidisplaytype__c') or ''
         )
         # Values may be under different keys; in ENNI they are in attributeRunTimeInfo.values as list of {value, displayText}
         values = (
@@ -184,7 +192,8 @@ def parse_product_attributes(json_attribute_data: Optional[str]) -> List[Dict[st
         attributes.append({
             'name': name,
             'code': code,
-            'type': attribute_type,
+            'data_type': data_type,
+            'display_type': display_type,
             'values': normalized_values,
             'required': is_required,
             'read_only': is_readonly,

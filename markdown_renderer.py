@@ -74,14 +74,15 @@ def render_product_card(
         attribute_rows.append([
             attribute.get('name') or '',
             attribute.get('code') or '',
-            attribute.get('type') or '',
+            attribute.get('data_type') or '',
+            attribute.get('display_type') or '',
             ", ".join(attribute.get('values') or []),
             'Yes' if attribute.get('required') else 'No',
             'Yes' if attribute.get('read_only') else 'No',
             str(attribute.get('default') or ''),
         ])
     lines += create_markdown_table(
-        ["Attribute name", "Code", "Type", "Values", "Required", "Read only", "Default"], 
+        ["Attribute name", "Code", "Data Type", "Display Type", "Values", "Required", "Read only", "Default"], 
         attribute_rows
     )
     lines.append("")
