@@ -226,22 +226,23 @@ def latest_active_matrix_versions(sf) -> Dict[str, Dict[str, Any]]:
     return latest
 
 
-def pricing_rows_for_matrices(sf, matrix_ids: List[str]) -> Dict[str, List[Dict[str, Any]]]:
+def pricing_rows_for_matrices(sf, matrix_ids: List[str], product_code: Optional[str] = None) -> Dict[str, List[Dict[str, Any]]]:
     if not matrix_ids:
         return {}
     ids_in = ", ".join([f"'{soql_escape(i)}'" for i in matrix_ids])
+    where = f"vlocity_cmt__CalculationMatrixVersionId__r.vlocity_cmt__CalculationMatrixId__c IN ({ids_in})"
+    if product_code:
+        where += f" AND Source_Product_Code__c = '{soql_escape(product_code)}'"
     soql = (
-        "SELECT Id, Name, vlocity_cmt__CalculationMatrixId__c, "
-        "vlocity_cmt__StartDate__c, vlocity_cmt__EndDate__c, vlocity_cmt__Values__c, "
-        "vlocity_cmt__Condition_1__c, vlocity_cmt__Condition_2__c, vlocity_cmt__Condition_3__c, "
-        "vlocity_cmt__ResultValue__c, vlocity_cmt__Priority__c "
+        "SELECT Id, Name, vlocity_cmt__CalculationMatrixVersionId__r.vlocity_cmt__CalculationMatrixId__c, "
+        "Source_Product_Code__c, vlocity_cmt__InputData__c, vlocity_cmt__OutputData__c "
         "FROM vlocity_cmt__CalculationMatrixRow__c "
-        f"WHERE vlocity_cmt__CalculationMatrixId__c IN ({ids_in})"
+        f"WHERE {where}"
     )
     rows = query_records(sf, soql)
     grouped: Dict[str, List[Dict[str, Any]]] = {}
     for r in rows:
-        mid = r.get('vlocity_cmt__CalculationMatrixId__c')
+        mid = r.get('vlocity_cmt__CalculationMatrixVersionId__r').get('vlocity_cmt__CalculationMatrixId__c')
         grouped.setdefault(mid, []).append(r)
     # Sort by priority/date if available
     for k in grouped:
@@ -251,20 +252,57 @@ def pricing_rows_for_matrices(sf, matrix_ids: List[str]) -> Dict[str, List[Dict[
 
 def product_matrices(sf, product_id: str) -> Dict[str, Any]:
     """Try to find related Calculation Matrices for a given product.
-    This relation can vary per org. As a heuristic, look for matrices whose Name or a reference field includes the product name/id.
+    Strategy:
+    1) Primary: discover matrices by looking up CalculationMatrixRow rows filtered by Source_Product_Code__c = Product2.ProductCode and collect parent Matrix IDs.
+    2) Fallback: search matrices whose Name contains the Product2.Name.
+    This avoids org-specific custom relationships and reduces false negatives.
     """
-    # Fallback heuristic: search matrices whose Name contains the Product2.Name
-    p = query_records(sf, f"SELECT Id, Name FROM Product2 WHERE Id = '{soql_escape(product_id)}'")
+    # Fetch product info
+    p = query_records(sf, f"SELECT Id, Name, ProductCode FROM Product2 WHERE Id = '{soql_escape(product_id)}'")
     if not p:
         return {}
     pname = p[0].get('Name') or ''
-    like = soql_escape(pname[:100])  # limit size
-    soql = (
-        "SELECT Id, Name FROM vlocity_cmt__CalculationMatrix__c "
-        f"WHERE Name LIKE '%{like}%'"
-    )
-    mats = query_records(sf, soql)
-    return {m['Id']: m for m in mats}
+    pcode = p[0].get('ProductCode') or ''
+
+    matrices_map: Dict[str, Any] = {}
+
+    # 1) Discover by rows referencing Source_Product_Code__c (most reliable per org description)
+    if pcode:
+        try:
+            row_soql = (
+                "SELECT Id, vlocity_cmt__CalculationMatrixVersionId__c, vlocity_cmt__CalculationMatrixVersionId__r.vlocity_cmt__CalculationMatrixId__c "
+                "FROM vlocity_cmt__CalculationMatrixRow__c "
+                f"WHERE Source_Product_Code__c = '{soql_escape(pcode)}'"
+            )
+            rows = query_records(sf, row_soql)
+            mid_set = {r.get('vlocity_cmt__CalculationMatrixVersionId__r').get('vlocity_cmt__CalculationMatrixId__c') for r in rows if r.get('vlocity_cmt__CalculationMatrixVersionId__r').get('vlocity_cmt__CalculationMatrixId__c')}
+            print(mid_set)
+            if mid_set:
+                # Fetch matrices for these IDs
+                ids_in = ", ".join([f"'{soql_escape(i)}'" for i in mid_set])
+                mat_soql = (
+                    "SELECT Id, Name FROM vlocity_cmt__CalculationMatrix__c "
+                    f"WHERE Id IN ({ids_in})"
+                )
+                mats = query_records(sf, mat_soql)
+                for m in mats:
+                    matrices_map[m['Id']] = m
+        except Exception:
+            # ignore and fallback
+            pass
+
+    # 2) Fallback by name LIKE if nothing found
+    if not matrices_map and pname:
+        like = soql_escape(pname[:100])
+        soql = (
+            "SELECT Id, Name FROM vlocity_cmt__CalculationMatrix__c "
+            f"WHERE Name LIKE '%{like}%'"
+        )
+        mats = query_records(sf, soql)
+        for m in mats:
+            matrices_map[m['Id']] = m
+
+    return matrices_map
 
 
 # ---------- Markdown rendering ----------
@@ -342,17 +380,85 @@ def render_product_card(
     else:
         for section_name, rows in pricing_sections:
             lines.append(f"### {section_name}")
-            pr_rows: List[List[str]] = []
+
+            # Build dynamic columns based on InputData Characteristic Name/Value pairs
+            attr_order: List[str] = []
+            seen_attrs: set = set()
+            parsed_rows: List[Dict[str, str]] = []
+
             for r in rows:
+                inp_raw = r.get('vlocity_cmt__InputData__c')
+                out_raw = r.get('vlocity_cmt__OutputData__c')
+                attrs_map: Dict[str, str] = {}
+
+                # Parse InputData JSON safely
+                try:
+                    if isinstance(inp_raw, str) and inp_raw.strip():
+                        inp = json.loads(inp_raw)
+                        if isinstance(inp, str):
+                            # handle double-encoded JSON
+                            try:
+                                inp2 = json.loads(inp)
+                                inp = inp2
+                            except Exception:
+                                pass
+                    else:
+                        inp = {}
+                except Exception:
+                    inp = {}
+                names = []
+                values = []
+                if isinstance(inp, dict):
+                    n = inp.get('Characteristic Name')
+                    v = inp.get('Characteristic Value')
+                    if isinstance(n, str):
+                        names = [x.strip() for x in n.split(';') if x.strip()]
+                    if isinstance(v, str):
+                        values = [x.strip() for x in v.split(';') if x.strip()]
+                # Align names and values
+                for i, aname in enumerate(names):
+                    aval = values[i] if i < len(values) else ''
+                    attrs_map[aname] = aval
+                    if aname not in seen_attrs:
+                        seen_attrs.add(aname)
+                        attr_order.append(aname)
+
+                # Parse OutputData for MRC/NRC (and potentially other keys)
+                mrc = ''
+                nrc = ''
+                try:
+                    if isinstance(out_raw, str) and out_raw.strip():
+                        out = json.loads(out_raw)
+                        if isinstance(out, str):
+                            try:
+                                out2 = json.loads(out)
+                                out = out2
+                            except Exception:
+                                pass
+                    else:
+                        out = {}
+                except Exception:
+                    out = {}
+                if isinstance(out, dict):
+                    mrc = str(out.get('MRC') or '')
+                    nrc = str(out.get('NRC') or '')
+
+                # Keep also dates if useful
+                attrs_map['MRC'] = mrc
+                attrs_map['NRC'] = nrc
+                parsed_rows.append(attrs_map)
+
+            # Determine headers: dynamic attributes + MRC + NRC, followed by Start/End for context
+            headers = attr_order + ['MRC', 'NRC']
+            pr_rows: List[List[str]] = []
+            for rowmap in parsed_rows:
                 pr_rows.append([
-                    r.get('vlocity_cmt__Condition_1__c') and str(r.get('vlocity_cmt__Condition_1__c')) or '',
-                    r.get('vlocity_cmt__Condition_2__c') and str(r.get('vlocity_cmt__Condition_2__c')) or '',
-                    r.get('vlocity_cmt__Condition_3__c') and str(r.get('vlocity_cmt__Condition_3__c')) or '',
-                    r.get('vlocity_cmt__ResultValue__c') and str(r.get('vlocity_cmt__ResultValue__c')) or '',
-                    r.get('vlocity_cmt__StartDate__c') or '',
-                    r.get('vlocity_cmt__EndDate__c') or '',
+                    rowmap.get(h, '') if h not in ('Start', 'End') else rowmap.get('_' + h, '')
+                    for h in headers
                 ])
-            lines += md_table(["Condition 1", "Condition 2", "Condition 3", "Result", "Start", "End"], pr_rows)
+
+            if pr_rows:
+                lines += md_table(headers, pr_rows)
             lines.append("")
 
     # Fulfilment diagrams placeholder
@@ -440,7 +546,15 @@ def main():
         matrices = product_matrices(sf, pid)
         latest_versions = latest_active_matrix_versions(sf)
         matrix_ids = list(matrices.keys())
-        rows_by_matrix = pricing_rows_for_matrices(sf, matrix_ids)
+        # Get product code to filter pricing rows correctly
+        prod_code = ''
+        try:
+            prod_info = query_records(sf, f"SELECT Id, ProductCode FROM Product2 WHERE Id = '{soql_escape(pid)}'")
+            if prod_info:
+                prod_code = prod_info[0].get('ProductCode') or ''
+        except Exception:
+            prod_code = ''
+        rows_by_matrix = pricing_rows_for_matrices(sf, matrix_ids, prod_code if prod_code else None)
         pricing_sections: List[Tuple[str, List[Dict[str, Any]]]] = []
         for mid, mat in matrices.items():
             ver = latest_versions.get(mid)
