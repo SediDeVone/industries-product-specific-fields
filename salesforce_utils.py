@@ -10,11 +10,16 @@ from typing import Any, Dict, List
 
 def get_salesforce_field_descriptions(sf, object_name: str) -> Dict[str, Dict[str, Any]]:
     """Return a map field_api -> field_describe for the given object."""
-    describe_result = getattr(sf, object_name).describe()
-    result: Dict[str, Dict[str, Any]] = {}
-    for field in describe_result.get('fields', []):
-        result[field['name']] = field
-    return result
+    try:
+        describe_result = getattr(sf, object_name).describe()
+        result: Dict[str, Dict[str, Any]] = {}
+        for field in describe_result.get('fields', []):
+            result[field['name']] = field
+        return result
+    except AttributeError as e:
+        raise ValueError(f"Invalid Salesforce object name '{object_name}': {e}") from e
+    except Exception as e:
+        raise RuntimeError(f"Failed to describe Salesforce object '{object_name}': {e}") from e
 
 
 def soql_escape(value: str) -> str:

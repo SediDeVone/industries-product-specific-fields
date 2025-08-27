@@ -21,7 +21,7 @@ def parse_product_attributes(json_attribute_data: Optional[str]) -> List[Dict[st
     def try_parse_json(json_string: str):
         try:
             return json.loads(json_string)
-        except Exception:
+        except (json.JSONDecodeError, TypeError, ValueError):
             return None
 
     data = try_parse_json(json_attribute_data)
@@ -42,10 +42,7 @@ def parse_product_attributes(json_attribute_data: Optional[str]) -> List[Dict[st
     elif isinstance(data, dict):
         # Special case: ENNI/OM attribute JSON where top-level keys are category codes
         # and each value is a list of attribute definitions
-        try:
-            top_level_values = list(data.values())
-        except Exception:
-            top_level_values = []
+        top_level_values = list(data.values())
         if top_level_values and all(isinstance(value, list) for value in top_level_values):
             for attribute_list in top_level_values:
                 nodes.extend(attribute_list)

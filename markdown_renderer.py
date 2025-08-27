@@ -114,11 +114,11 @@ def render_product_card(
                             try:
                                 input_data_decoded = json.loads(input_data)
                                 input_data = input_data_decoded
-                            except Exception:
+                            except (json.JSONDecodeError, TypeError, ValueError):
                                 pass
                     else:
                         input_data = {}
-                except Exception:
+                except (json.JSONDecodeError, TypeError, ValueError):
                     input_data = {}
                 # Dynamic processing of all input data fields
                 if isinstance(input_data, dict):
@@ -152,11 +152,11 @@ def render_product_card(
                             try:
                                 output_data_decoded = json.loads(output_data)
                                 output_data = output_data_decoded
-                            except Exception:
+                            except (json.JSONDecodeError, TypeError, ValueError):
                                 pass
                     else:
                         output_data = {}
-                except Exception:
+                except (json.JSONDecodeError, TypeError, ValueError):
                     output_data = {}
                 
                 # Process all output data fields dynamically
