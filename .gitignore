@@ -218,3 +218,4 @@ pip-selfcheck.json
 *.csv
 *.json
 editable_fields_*.MD
+products/

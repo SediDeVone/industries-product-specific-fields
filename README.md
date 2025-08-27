@@ -111,3 +111,38 @@ Python packages (installed via requirements.txt):
 
 Other tools:
 - Salesforce CLI (sf): Used to obtain access tokens and instance URL
+
+## Product Card Generator
+
+A separate tool is provided to generate Product Card Markdown files per Product2.
+
+Command:
+```
+python generate_product_cards.py --org <your-org-alias> [--domain login|test] [--output-dir products] [--product-names "Prod A" "Prod B"]
+```
+
+Parameters:
+- --org: Salesforce CLI alias (required)
+- --domain: Login domain; defaults to "test" (sandbox). Use "login" for production.
+- --output-dir: Output directory for generated MD files; defaults to "products".
+- --product-names: Optional list of product names. If omitted, all active products are processed.
+
+What it does:
+- Queries Product2 (Id, Name, Description, vlocity_cmt__JSONAttribute__c)
+- Parses vlocity_cmt__JSONAttribute__c (JSON string) into a table of attributes
+- Reuses object describes to render for required fields: API name, label, picklist values, default, description
+- Computes required fields by checking which editable fields have non-empty data for that product in QuoteLineItem, OrderItem, and Asset
+- Retrieves pricing details from vlocity_cmt__CalculationMatrixRow__c for latest active matrix versions (grouped by matrix)
+- Writes one Markdown file per product into the chosen output directory
+
+Output structure per product:
+1. Header with product name
+2. Product description
+3. Required fields table (API, Label, Picklist values, Default, Description)
+4. Attributes table (Attribute name, Code, Type, Values, Required, Read only, Default)
+5. Pricing details (one or more sections per matrix)
+6. Placeholder section for Fulfilment diagrams
+
+Notes:
+- If --product-names is omitted, the tool processes all active products (IsActive = true).
+- Pricing matrix associations can vary by org; the tool uses a heuristic to find matrices with names containing the product name and then picks the latest active versions to display rows.
