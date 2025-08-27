@@ -226,20 +226,64 @@ def latest_active_matrix_versions(sf) -> Dict[str, Dict[str, Any]]:
     return latest
 
 
-def pricing_rows_for_matrices(sf, matrix_ids: List[str], product_code: Optional[str] = None) -> Dict[str, List[Dict[str, Any]]]:
+def pricing_rows_for_matrices(sf, matrix_ids: List[str], product_code: Optional[str] = None, latest_versions: Optional[Dict[str, Dict[str, Any]]] = None) -> Dict[str, List[Dict[str, Any]]]:
+    """Fetch pricing rows only from the latest version per matrix.
+
+    - If latest_versions is provided (map MatrixId -> Version record), use those Version Ids.
+    - If a matrix lacks an active version, fall back to its most recently created version.
+    """
     if not matrix_ids:
         return {}
-    ids_in = ", ".join([f"'{soql_escape(i)}'" for i in matrix_ids])
-    where = f"vlocity_cmt__CalculationMatrixVersionId__r.vlocity_cmt__CalculationMatrixId__c IN ({ids_in})"
+
+    # Build Version Id set corresponding to the specified matrices
+    version_ids: List[str] = []
+
+    # Use provided latest active versions when possible
+    if latest_versions:
+        for mid in matrix_ids:
+            v = latest_versions.get(mid)
+            if v and v.get('Id'):
+                version_ids.append(v['Id'])
+
+    # Fallback for matrices without active version: pick most recent version by CreatedDate
+    missing_mids = [mid for mid in matrix_ids if not (latest_versions and latest_versions.get(mid))]
+    if missing_mids:
+        mids_in = ", ".join([f"'{soql_escape(i)}'" for i in missing_mids])
+        soql_fallback = (
+            "SELECT Id, vlocity_cmt__CalculationMatrixId__c "
+            "FROM vlocity_cmt__CalculationMatrixVersion__c "
+            f"WHERE vlocity_cmt__CalculationMatrixId__c IN ({mids_in}) "
+            "ORDER BY vlocity_cmt__CalculationMatrixId__c, CreatedDate DESC"
+        )
+        versions = query_records(sf, soql_fallback)
+        seen_mid = set()
+        for v in versions:
+            mid = v.get('vlocity_cmt__CalculationMatrixId__c')
+            if mid and mid not in seen_mid:
+                seen_mid.add(mid)
+                if v.get('Id'):
+                    version_ids.append(v['Id'])
+                # Stop when we covered all missing mids
+                if len(seen_mid) == len(missing_mids):
+                    break
+
+    if not version_ids:
+        return {}
+
+    vers_in = ", ".join([f"'{soql_escape(i)}'" for i in version_ids])
+    where = f"vlocity_cmt__CalculationMatrixVersionId__c IN ({vers_in})"
     if product_code:
         where += f" AND Source_Product_Code__c = '{soql_escape(product_code)}'"
+
     soql = (
-        "SELECT Id, Name, vlocity_cmt__CalculationMatrixVersionId__r.vlocity_cmt__CalculationMatrixId__c, "
+        "SELECT Id, Name, vlocity_cmt__CalculationMatrixVersionId__c, "
+        "vlocity_cmt__CalculationMatrixVersionId__r.vlocity_cmt__CalculationMatrixId__c, "
         "Source_Product_Code__c, vlocity_cmt__InputData__c, vlocity_cmt__OutputData__c "
         "FROM vlocity_cmt__CalculationMatrixRow__c "
         f"WHERE {where}"
     )
     rows = query_records(sf, soql)
+
     grouped: Dict[str, List[Dict[str, Any]]] = {}
     for r in rows:
         mid = r.get('vlocity_cmt__CalculationMatrixVersionId__r').get('vlocity_cmt__CalculationMatrixId__c')
@@ -275,8 +319,7 @@ def product_matrices(sf, product_id: str) -> Dict[str, Any]:
                 f"WHERE Source_Product_Code__c = '{soql_escape(pcode)}'"
             )
             rows = query_records(sf, row_soql)
-            mid_set = {r.get('vlocity_cmt__CalculationMatrixVersionId__r').get('vlocity_cmt__CalculationMatrixId__c') for r in rows if r.get('vlocity_cmt__CalculationMatrixVersionId__r').get('vlocity_cmt__CalculationMatrixId__c')}
-            print(mid_set)
+            mid_set = {r.get('vlocity_cmt__CalculationMatrixVersionId__r').get('vlocity_cmt__CalculationMatrixId__c') for r in rows if r.get('vlocity_cmt__CalculationMatrixVersionId__r') and r.get('vlocity_cmt__CalculationMatrixVersionId__r').get('vlocity_cmt__CalculationMatrixId__c')}
             if mid_set:
                 # Fetch matrices for these IDs
                 ids_in = ", ".join([f"'{soql_escape(i)}'" for i in mid_set])
@@ -554,7 +597,7 @@ def main():
                 prod_code = prod_info[0].get('ProductCode') or ''
         except Exception:
             prod_code = ''
-        rows_by_matrix = pricing_rows_for_matrices(sf, matrix_ids, prod_code if prod_code else None)
+        rows_by_matrix = pricing_rows_for_matrices(sf, matrix_ids, prod_code if prod_code else None, latest_versions)
         pricing_sections: List[Tuple[str, List[Dict[str, Any]]]] = []
         for mid, mat in matrices.items():
             ver = latest_versions.get(mid)
