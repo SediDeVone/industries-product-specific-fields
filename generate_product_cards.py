@@ -62,7 +62,7 @@ def main():
     product_field_descriptions = get_salesforce_field_descriptions(sf, 'Product2')
 
     # Build filter for products
-    where_clause = " WHERE IsActive = true"
+    where_clause = " WHERE IsActive = true AND vlocity_cmt__SpecificationType__c = 'Offer'"
     if args.product_names:
         product_names_in = ", ".join([f"'{soql_escape(name)}'" for name in args.product_names])
         where_clause += f" AND Name IN ({product_names_in})"
