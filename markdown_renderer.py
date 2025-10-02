@@ -25,6 +25,7 @@ def render_product_card(
     required_fields: List[str],
     attributes: List[Dict[str, Any]],
     pricing_sections: List[Tuple[str, List[Dict[str, Any]]]],
+    fulfilment_sections: List[Tuple[str, str, bool]] = None,
 ) -> str:
     """Render a complete product card in markdown format."""
     lines: List[str] = []
@@ -182,9 +183,25 @@ def render_product_card(
                 lines += create_markdown_table(headers, pricing_table_rows)
             lines.append("")
 
-    # Fulfilment diagrams placeholder
+    # Fulfilment diagrams
     lines.append("## Fulfilment diagrams")
-    lines.append("(add diagrams here)")
+    if fulfilment_sections is None:
+        fulfilment_sections = []
+    unsupported = [name for (name, mermaid, supported) in fulfilment_sections if not supported]
+    if unsupported:
+        lines.append("Unsupported request types: " + ", ".join(unsupported))
+    else:
+        lines.append("Unsupported request types: (none)")
     lines.append("")
+    for (req_type, mermaid, supported) in fulfilment_sections:
+        header = req_type if req_type else "(Unknown Request Type)"
+        lines.append(f"### {header}")
+        if supported and mermaid.strip():
+            lines.append("```mermaid")
+            lines.append(mermaid.strip())
+            lines.append("```")
+        else:
+            lines.append("(not supported)")
+        lines.append("")
 
     return "\n".join(lines) + "\n"
