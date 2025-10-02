@@ -41,7 +41,7 @@ class ProcessMap:
             safe = ''.join(ch if ch.isalnum() else '_' for ch in name)
             # avoid empty id
             return f"n_{safe[:60]}" if safe else "n_"
-        lines: List[str] = ["flowchart TD"]
+        lines: List[str] = ["flowchart LR"]
         # Define subgraphs
         for lane, nodes in self.swimlanes.items():
             lines.append(f"  subgraph {lane}")
