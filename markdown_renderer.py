@@ -6,6 +6,7 @@ including tables and formatted sections.
 """
 
 import json
+import itertools
 from typing import Any, Dict, List, Tuple
 
 
@@ -93,6 +94,7 @@ def render_product_card(
     if not pricing_sections:
         lines.append("(no pricing data detected)")
     else:
+        first_pricing_section_validated = False
         for section_name, rows in pricing_sections:
             lines.append(f"### {section_name}")
 
@@ -181,6 +183,56 @@ def render_product_card(
 
             if pricing_table_rows:
                 lines += create_markdown_table(headers, pricing_table_rows)
+                # Validate that all attribute combinations have pricing for the first pricing table only
+                if not first_pricing_section_validated:
+                    ignore_columns = {'Source Product Code', 'Source Product Name', 'MRC', 'NRC'}
+                    attribute_headers = [h for h in headers if h not in ignore_columns]
+
+                    # Collect unique values per attribute column from the table
+                    values_per_attr: Dict[str, List[str]] = {}
+                    for idx, h in enumerate(headers):
+                        if h in attribute_headers:
+                            col_values = {row[idx] for row in pricing_table_rows if idx < len(row)}
+                            values_per_attr[h] = sorted(v for v in col_values if v != '')
+
+                    # Build set of existing combinations where MRC is present
+                    mrc_index = headers.index('MRC') if 'MRC' in headers else -1
+                    existing = set()
+                    if attribute_headers:
+                        attr_indices = [headers.index(h) for h in attribute_headers]
+                        for row in pricing_table_rows:
+                            has_mrc = (mrc_index != -1 and mrc_index < len(row) and str(row[mrc_index]).strip() != '')
+                            if has_mrc:
+                                combo = tuple(row[i] if i < len(row) else '' for i in attr_indices)
+                                existing.add(combo)
+
+                        # Cartesian product of all attribute values
+                        if all(values_per_attr.get(h) for h in attribute_headers):
+                            all_combos = list(itertools.product(*[values_per_attr[h] for h in attribute_headers]))
+                        else:
+                            all_combos = []
+
+                        missing = [list(combo) for combo in all_combos if combo not in existing]
+
+                        lines.append("")
+                        if missing:
+                            # Present missing combinations in a cleaner, collapsible section with a bullet list
+                            try:
+                                sorted_missing = sorted(missing, key=lambda x: tuple(x))
+                            except Exception:
+                                sorted_missing = missing
+                            lines.append(f"<details><summary>Missing pricing combinations ({len(sorted_missing)})</summary>")
+                            lines.append("")
+                            for combo in sorted_missing:
+                                parts = [f"{attribute_headers[i]}: {combo[i]}" for i in range(len(attribute_headers))]
+                                lines.append("- " + " | ".join(parts))
+                            lines.append("")
+                            lines.append("</details>")
+                        else:
+                            lines.append("All attribute combinations have pricing.")
+
+                    # Mark that we validated only the first pricing table
+                    first_pricing_section_validated = True
             lines.append("")
 
     # Fulfilment diagrams
