@@ -146,3 +146,4 @@ Output structure per product:
 Notes:
 - If --product-names is omitted, the tool processes all active products (IsActive = true).
 - Pricing matrix associations can vary by org; the tool uses a heuristic to find matrices with names containing the product name and then picks the latest active versions to display rows.
+- Fulfilment diagrams rely on a custom field Request_Type__c on the Quote object, which stores which action is being performed. If you want to use this feature, ensure this field exists and is populated in your org; otherwise, adjust the logic to use the standard action/subaction fields from QuoteLineItem.
