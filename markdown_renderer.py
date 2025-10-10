@@ -10,6 +10,41 @@ import itertools
 from typing import Any, Dict, List, Tuple
 
 
+def _is_term_attribute(attr_name: str) -> bool:
+    """Return True if the attribute name represents a contract term in months."""
+    if not isinstance(attr_name, str):
+        return False
+    name = attr_name.strip().lower()
+    if not name:
+        return False
+    # Common patterns/names for term attributes
+    return (
+        name == "contract term" or
+        " term" in name or  # contains the word term
+        name.endswith("term") or
+        name in {"contractduration", "contract_length", "term", "duration"}
+    )
+
+
+def _normalize_term_value(value: str) -> str:
+    """Normalize term values like '120Months' or '120 Months' to '120'.
+    Keeps non-numeric values unchanged. Safe for None/empty.
+    """
+    if value is None:
+        return ""
+    s = str(value).strip()
+    if not s:
+        return ""
+    lower = s.lower().replace(" ", "")
+    if lower.endswith("months"):
+        # strip the suffix
+        core = lower[:-6]
+    else:
+        core = lower
+    # If what's left is digits, return as-is (without spaces); otherwise return original trimmed
+    return core if core.isdigit() else s
+
+
 def create_markdown_table(headers: List[str], rows: List[List[str]]) -> List[str]:
     """Create a markdown table from headers and rows."""
     if not rows:
@@ -212,24 +247,143 @@ def render_product_card(
                         else:
                             all_combos = []
 
-                        missing = [list(combo) for combo in all_combos if combo not in existing]
+                        # Build expected combinations strictly from product attribute definitions
+                        # Map attribute names to their allowed values from the product's Attributes section
+                        product_attr_values: Dict[str, List[str]] = {}
+                        attr_values_index = { (a.get('name') or a.get('code') or '').strip(): a for a in attributes }
 
-                        lines.append("")
-                        if missing:
-                            # Present missing combinations in a cleaner, collapsible section with a bullet list
-                            try:
-                                sorted_missing = sorted(missing, key=lambda x: tuple(x))
-                            except Exception:
-                                sorted_missing = missing
-                            lines.append(f"<details><summary>Missing pricing combinations ({len(sorted_missing)})</summary>")
+                        for h in attribute_headers:
+                            # prefer match by attribute name
+                            a = attr_values_index.get(h)
+                            if a and isinstance(a.get('values'), list) and a.get('values'):
+                                # Normalize to strings
+                                product_attr_values[h] = [str(v) for v in a.get('values') if str(v) != '']
+
+                        # Use only headers that are present in product attributes and have values
+                        headers_in_scope = [h for h in attribute_headers if h in product_attr_values]
+                        if headers_in_scope:
+                            # Build expected cartesian product from product attribute values (original display values)
+                            expected_all_combos = list(itertools.product(*[sorted(product_attr_values[h]) for h in headers_in_scope]))
+
+                            # Indices for headers in scope
+                            indices_in_scope = [headers.index(h) for h in headers_in_scope]
+
+                            # Build a normalized set of existing combos from pricing rows (MRC present)
+                            existing_norm: set = set()
+                            for row in pricing_table_rows:
+                                has_mrc = (mrc_index != -1 and mrc_index < len(row) and str(row[mrc_index]).strip() != '')
+                                if has_mrc:
+                                    norm_tuple = []
+                                    for pos, h in enumerate(headers_in_scope):
+                                        idx = indices_in_scope[pos]
+                                        v = row[idx] if idx < len(row) else ''
+                                        if _is_term_attribute(h):
+                                            v = _normalize_term_value(v)
+                                        norm_tuple.append(v)
+                                    existing_norm.add(tuple(norm_tuple))
+
+                            # Build a normalized representation of expected combos for comparison; keep originals for display
+                            def _normalize_combo_for_headers(combo: Tuple[str, ...]) -> Tuple[str, ...]:
+                                out: List[str] = []
+                                for i, h in enumerate(headers_in_scope):
+                                    v = combo[i]
+                                    if _is_term_attribute(h):
+                                        v = _normalize_term_value(v)
+                                    out.append(v)
+                                return tuple(out)
+
+                            missing_product = [list(combo) for combo in expected_all_combos if _normalize_combo_for_headers(combo) not in existing_norm]
+
+                            # Determine extra values observed in pricebook that are not defined in product attributes
+                            # Split into two buckets:
+                            #  - extra_known: headers mapped to product attributes (headers_in_scope) with values not in the product's allowed set
+                            #  - only_in_pricebook: headers present in pricing but not defined in product attributes at all
+                            extra_known: Dict[str, List[str]] = {}
+                            for h in headers_in_scope:
+                                idx = headers.index(h)
+                                # Seen values from pricing (original and normalized for comparison)
+                                seen_values = {row[idx] for row in pricing_table_rows if idx < len(row)}
+                                if _is_term_attribute(h):
+                                    allowed_norm = { _normalize_term_value(v) for v in product_attr_values[h] }
+                                    extras_display = sorted(
+                                        v for v in seen_values
+                                        if v != '' and _normalize_term_value(v) not in allowed_norm
+                                    )
+                                else:
+                                    allowed = set(product_attr_values[h])
+                                    extras_display = sorted(v for v in seen_values if v not in allowed and v != '')
+                                if extras_display:
+                                    extra_known[h] = extras_display
+
+                            # Attributes that appear only in pricebook (no mapping in product attributes)
+                            headers_only_in_pricebook = [h for h in attribute_headers if h not in product_attr_values]
+                            only_in_pricebook: Dict[str, List[str]] = {}
+                            for h in headers_only_in_pricebook:
+                                idx = headers.index(h)
+                                seen_values = sorted({row[idx] for row in pricing_table_rows if idx < len(row) and str(row[idx]).strip() != ''})
+                                if seen_values:
+                                    only_in_pricebook[h] = seen_values
+
                             lines.append("")
-                            for combo in sorted_missing:
-                                parts = [f"{attribute_headers[i]}: {combo[i]}" for i in range(len(attribute_headers))]
-                                lines.append("- " + " | ".join(parts))
-                            lines.append("")
-                            lines.append("</details>")
+                            # Section 1: Missing attribute combinations (based on product attributes only, with term normalization)
+                            if missing_product:
+                                try:
+                                    sorted_missing = sorted(missing_product, key=lambda x: tuple(x))
+                                except Exception:
+                                    sorted_missing = missing_product
+                                lines.append(f"<details><summary>Missing attribute combinations ({len(sorted_missing)})</summary>")
+                                lines.append("")
+                                for combo in sorted_missing:
+                                    parts = [f"{headers_in_scope[i]}: {combo[i]}" for i in range(len(headers_in_scope))]
+                                    lines.append("- " + " | ".join(parts))
+                                lines.append("")
+                                lines.append("</details>")
+                            else:
+                                lines.append("All attribute combinations (per product attributes) have pricing.")
+
+                            # Section 2a: Too many values in pricebook — known attributes (values present in pricebook but not in product attributes)
+                            if extra_known:
+                                lines.append("")
+                                total_extras_known = sum(len(vs) for vs in extra_known.values())
+                                lines.append(f"<details><summary>Too many values in pricebook — known attributes ({total_extras_known})</summary>")
+                                lines.append("")
+                                for h in headers_in_scope:
+                                    extras = extra_known.get(h)
+                                    if extras:
+                                        lines.append(f"- {h}: " + ", ".join(extras))
+                                lines.append("")
+                                lines.append("</details>")
+
+                            # Section 2b: Attributes present only in pricebook (not defined in product attributes)
+                            if only_in_pricebook:
+                                lines.append("")
+                                total_attrs_only = len(only_in_pricebook)
+                                lines.append(f"<details><summary>Attributes present only in pricebook ({total_attrs_only})</summary>")
+                                lines.append("")
+                                for h in headers_only_in_pricebook:
+                                    values = only_in_pricebook.get(h)
+                                    if values:
+                                        lines.append(f"- {h}: " + ", ".join(values))
+                                lines.append("")
+                                lines.append("</details>")
                         else:
-                            lines.append("All attribute combinations have pricing.")
+                            # If we couldn't map any headers to product attributes, fall back to previous behavior but without mixing mismatches
+                            missing = [list(combo) for combo in all_combos if combo not in existing]
+                            lines.append("")
+                            if missing:
+                                try:
+                                    sorted_missing = sorted(missing, key=lambda x: tuple(x))
+                                except Exception:
+                                    sorted_missing = missing
+                                lines.append(f"<details><summary>Missing pricing combinations ({len(sorted_missing)})</summary>")
+                                lines.append("")
+                                for combo in sorted_missing:
+                                    parts = [f"{attribute_headers[i]}: {combo[i]}" for i in range(len(attribute_headers))]
+                                    lines.append("- " + " | ".join(parts))
+                                lines.append("")
+                                lines.append("</details>")
+                            else:
+                                lines.append("All attribute combinations have pricing.")
 
                     # Mark that we validated only the first pricing table
                     first_pricing_section_validated = True
