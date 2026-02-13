@@ -133,20 +133,20 @@ def build_fulfilment_map_for_product(sf, product_id: str, product_name: str, req
     plans_in = ", ".join([f"'{soql_escape(p)}'" for p in plan_ids])
     # Item definitions to ensure nodes exist
     item_defs = query_records(sf, (
-        "SELECT Id, Name, vlocity_cmt__OrchestrationPlanDefinitionId__r.Name "
+        "SELECT Id, Name, vlocity_cmt__GlobalKey__c, vlocity_cmt__OrchestrationPlanDefinitionId__r.Name "
         "FROM vlocity_cmt__OrchestrationItemDefinition__c "
         f"WHERE vlocity_cmt__OrchestrationPlanDefinitionId__c IN ({plans_in})"
     ))
     for item in item_defs:
         plan_name = (item.get('vlocity_cmt__OrchestrationPlanDefinitionId__r') or {}).get('Name') or ''
-        item_name = item.get('Name') or ''
+        item_name = (item.get('Name') + ':' + item.get('vlocity_cmt__GlobalKey__c')) or ''
         if plan_name and item_name:
             pm.add_swimlane_node(plan_name, item_name)
     # Dependencies to create edges and ensure nodes in respective lanes
     deps = query_records(sf, (
         "SELECT Id, "
-        "vlocity_cmt__OrchestrationItemDefinitionId__r.Name, "
-        "vlocity_cmt__DependencyItemDefinitionId__r.Name, "
+        "vlocity_cmt__OrchestrationItemDefinitionId__r.Name, vlocity_cmt__OrchestrationItemDefinitionId__r.vlocity_cmt__GlobalKey__c, "
+        "vlocity_cmt__DependencyItemDefinitionId__r.Name, vlocity_cmt__DependencyItemDefinitionId__r.vlocity_cmt__GlobalKey__c, "
         "vlocity_cmt__OrchestrationItemDefinitionId__r.vlocity_cmt__OrchestrationPlanDefinitionId__r.Name, "
         "vlocity_cmt__DependencyItemDefinitionId__r.vlocity_cmt__OrchestrationPlanDefinitionId__r.Name "
         "FROM vlocity_cmt__OrchestrationDependencyDefinition__c "
@@ -154,9 +154,9 @@ def build_fulfilment_map_for_product(sf, product_id: str, product_name: str, req
         f"AND vlocity_cmt__DependencyItemDefinitionId__r.vlocity_cmt__OrchestrationPlanDefinitionId__c IN ({plans_in}))"
     ))
     for d in deps:
-        o_name = (d.get('vlocity_cmt__OrchestrationItemDefinitionId__r') or {}).get('Name') or ''
+        o_name = d['vlocity_cmt__OrchestrationItemDefinitionId__r']['Name'] + ':' + d['vlocity_cmt__OrchestrationItemDefinitionId__r']['vlocity_cmt__GlobalKey__c']
         o_plan = ((d.get('vlocity_cmt__OrchestrationItemDefinitionId__r') or {}).get('vlocity_cmt__OrchestrationPlanDefinitionId__r') or {}).get('Name') or ''
-        dep_name = (d.get('vlocity_cmt__DependencyItemDefinitionId__r') or {}).get('Name') or ''
+        dep_name = d['vlocity_cmt__DependencyItemDefinitionId__r']['Name'] + ':' + d['vlocity_cmt__DependencyItemDefinitionId__r']['vlocity_cmt__GlobalKey__c']
         dep_plan = ((d.get('vlocity_cmt__DependencyItemDefinitionId__r') or {}).get('vlocity_cmt__OrchestrationPlanDefinitionId__r') or {}).get('Name') or ''
         if dep_name and o_name:
             pm.add_connection(dep_name, o_name)
